@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "teams-web-mcp": {
+      "command": "/absolute/path/to/.venv/bin/python",
+      "args": ["/absolute/path/to/teams-web-mcp/server.py"]
+    }
+  }
+}
