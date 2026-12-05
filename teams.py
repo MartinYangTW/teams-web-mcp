@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import teamscore as tc  # noqa: E402
@@ -13,6 +14,7 @@ import teamscore as tc  # noqa: E402
 
 def main() -> int:
     ap = argparse.ArgumentParser(prog="teams.py")
+    ap.add_argument("--version", action="version", version=f"teams-web-mcp {tc.__version__}")
     sp = ap.add_subparsers(dest="cmd", required=True)
     a = sp.add_parser("list"); a.add_argument("--topic", default=""); a.add_argument("--type", default=""); a.add_argument("--limit", type=int, default=50)
     e = sp.add_parser("export"); e.add_argument("chat"); e.add_argument("--since", default=""); e.add_argument("--out", default="")
@@ -29,6 +31,9 @@ def main() -> int:
     except tc.AuthError as ex:
         print(f"auth: {ex}", file=sys.stderr)
         return 2
+    except (ValueError, urllib.error.HTTPError) as ex:  # e.g. a title matching several chats, or a Graph error
+        print(f"error: {ex}", file=sys.stderr)
+        return 1
     print(json.dumps(r, ensure_ascii=False, indent=1))
     return 0
 

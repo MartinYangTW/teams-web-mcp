@@ -20,6 +20,8 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
+__version__ = "0.1.0"
+
 TOKEN_PATH = Path(os.environ.get("OUTLOOK_WEB_MCP_HOME", Path.home() / ".local/share/outlook-web-mcp")) / "token.json"
 GRAPH = "https://graph.microsoft.com/v1.0"
 EXPORT_ROOT = Path(os.environ.get("TEAMS_WEB_MCP_EXPORTS", Path.home() / ".local/share/teams-web-mcp/exports"))

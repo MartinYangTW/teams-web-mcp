@@ -1,0 +1,29 @@
+# Security policy
+
+## Supported versions
+
+Only the latest release (currently 0.1.x) gets fixes. This is an experimental project maintained by
+one person, so response times are best effort.
+
+## Reporting a vulnerability
+
+Please do not open a public issue with exploit details.
+
+- Use GitHub's private reporting: **Security -> Report a vulnerability** on this repository.
+- If that option is not available, open an issue that says only that you have a security report and
+  ask for a private channel. Do not include details, tokens or any chat content.
+
+Include the version (`teams.py --version`), what you did, what you expected and what happened. Never
+attach `token.json` or an export.
+
+## What is sensitive
+
+- `token.json` (written by outlook-web-mcp) can be used to act as you. This tool only reads it.
+- An export contains private conversations and downloaded files in plain text.
+
+## Known limits
+
+- It relies on a browser-session token and Graph endpoints that are not a documented contract for
+  this use, and may conflict with your organization's policy. Check before using it on a work account.
+- Exports are not encrypted; the directory is created `0700`, files inside use your umask.
+- Downloaded files are not scanned.
