@@ -3,6 +3,20 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0 anything may change.
 
+## 0.1.1
+
+- Your token is now sent only to `https://graph.microsoft.com/`: a paging link on another host is
+  refused, and an inline image is fetched only from Graph's `hostedContents` endpoint. Before, an
+  `<img src>` written by a sender could make the tool request any Graph address with your token.
+- `messages.md` starts with an untrusted-content notice and has invisible and direction-changing
+  characters removed; `messages.json` stays raw.
+- Export folders and files are created `0700` and `0600`.
+- `teams.py purge-exports [--keep-days N] [--yes]` deletes export folders under the default root only.
+- The default export root gets a `CACHEDIR.TAG` so backup tools that honour it skip it.
+- Bounds in `requirements.txt` (`mcp` below 3), `requirements-dev.txt`, GitHub Actions (tests on Python
+  3.10 to 3.13, `ruff`, `bandit`, `pip-audit`) and Dependabot.
+- Tests moved to `unittest` so they run with `python -m unittest discover -s tests`.
+
 ## 0.1.0
 
 First versioned release.

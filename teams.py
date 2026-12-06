@@ -20,12 +20,24 @@ def main() -> int:
     e = sp.add_parser("export"); e.add_argument("chat"); e.add_argument("--since", default=""); e.add_argument("--out", default="")
     e.add_argument("--no-images", action="store_true"); e.add_argument("--files", action="store_true", help="also download SharePoint/OneDrive file attachments")
     sp.add_parser("status")
+    p = sp.add_parser("purge-exports", help="delete export folders under the default export root only; needs --yes")
+    p.add_argument("--keep-days", type=int, default=None)
+    p.add_argument("--yes", action="store_true")
     n = ap.parse_args()
     try:
         if n.cmd == "list":
             r = tc.list_chats(n.type, n.topic, n.limit)
         elif n.cmd == "export":
             r = tc.export_chat(n.chat, n.out, n.since, not n.no_images, n.files)
+        elif n.cmd == "purge-exports":
+            if n.keep_days is not None and n.keep_days < 0:
+                print("error: --keep-days must be 0 or more", file=sys.stderr)
+                return 2
+            r = tc.purge_exports(n.keep_days, dry_run=not n.yes)
+            if not n.yes:
+                r = {"ok": False, "would_delete": r, "error": "nothing deleted; add --yes"}
+                print(json.dumps(r, ensure_ascii=False, indent=1))
+                return 2
         else:
             r = [t for t in tc.token_status() if "graph" in t["aud"]]
     except tc.AuthError as ex:

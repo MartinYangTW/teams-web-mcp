@@ -25,5 +25,8 @@ attach `token.json` or an export.
 
 - It relies on a browser-session token and Graph endpoints that are not a documented contract for
   this use, and may conflict with your organization's policy. Check before using it on a work account.
-- Exports are not encrypted; the directory is created `0700`, files inside use your umask.
+- Exports are not encrypted; folders are created `0700` and files `0600`. Anyone with root on the machine, or a program running as your account, can read them while the machine is on, and neither permissions nor full-disk encryption stops that, so run the tool only where you trust the administrators. Keep exports out of backups you do not control.
 - Downloaded files are not scanned.
+- Chat text is written by other people. It is labelled in `messages.md` and stripped of invisible characters there, but that reduces prompt-injection risk rather than removing it.
+- With `--files`, an attachment reference chosen by a sender is downloaded with your access; use it only for chats you trust.
+- Your token is only sent to `https://graph.microsoft.com/`; other hosts in paging links and image URLs are refused.
