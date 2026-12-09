@@ -3,8 +3,9 @@
 The bearer token is read from a token store written by outlook-web-mcp: a JSON file `token.json`
 in $OUTLOOK_WEB_MCP_HOME (default ~/.local/share/outlook-web-mcp) shaped like
 {"<audience>": {"token": "<jwt>", "exp": <unix time>, "scp": "<scopes>"}}. Only the audience
-graph.microsoft.com is used (scopes Chat.Read / Files.ReadWrite.All). No separate sign-in and no
-app registration. Read-only: nothing is ever posted to Teams. Tokens are never printed or logged.
+graph.microsoft.com is used (scopes Chat.Read / Files.ReadWrite.All, and User.ReadBasic.All /
+Directory.Read.All for the people lookup). No separate sign-in and no app registration. Read-only:
+nothing is ever posted to Teams and nothing in the directory is changed. Tokens are never printed or logged.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 TOKEN_PATH = Path(os.environ.get("OUTLOOK_WEB_MCP_HOME", Path.home() / ".local/share/outlook-web-mcp")) / "token.json"
 GRAPH = "https://graph.microsoft.com/v1.0"
@@ -118,10 +119,11 @@ def _write_private(path: Path, data: str | bytes) -> None:
     os.chmod(path, 0o600)
 
 
-def _open(url: str, params: dict | None = None, timeout: int = 60):
+def _open(url: str, params: dict | None = None, timeout: int = 60, headers: dict | None = None):
     if params:
         url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params, safe="$,:")
-    req = urllib.request.Request(_graph_only(url), headers={"Authorization": "Bearer " + _bearer(), "Accept": "application/json"})
+    req = urllib.request.Request(_graph_only(url), headers={"Authorization": "Bearer " + _bearer(), "Accept": "application/json",
+                                                            **(headers or {})})
     for attempt in range(4):
         try:
             return urllib.request.urlopen(req, timeout=timeout)  # nosec B310 - _graph_only() allows Graph only
@@ -134,8 +136,8 @@ def _open(url: str, params: dict | None = None, timeout: int = 60):
             raise
 
 
-def get_json(url: str, params: dict | None = None) -> dict:
-    with _open(url, params) as r:
+def get_json(url: str, params: dict | None = None, headers: dict | None = None) -> dict:
+    with _open(url, params, headers=headers) as r:
         return json.loads(r.read())
 
 
@@ -204,6 +206,109 @@ def resolve_chat(ref: str) -> tuple[str, str]:
     if len(hits) != 1:
         raise ValueError(f"{len(hits)} chats match {ref!r}: " + "; ".join(f"{h['topic']} [{h['chat_id']}]" for h in hits[:8]))
     return hits[0]["chat_id"], hits[0]["topic"]
+
+
+# ------------------------------------------------------------------ people (read-only directory lookup)
+# The fields of the Teams profile card and its Organization tab. Presence ("Available", "Free all day")
+# needs Presence.Read, which the browser token does not carry, so it is not offered.
+PERSON_FIELDS = ("id,displayName,mail,userPrincipalName,jobTitle,department,officeLocation,businessPhones,"
+                 "mobilePhone,companyName,employeeId,city,country")
+_GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_PERSON_KEYS = {"id": "id", "displayName": "name", "mail": "mail", "userPrincipalName": "upn", "jobTitle": "title",
+                "department": "department", "officeLocation": "office", "businessPhones": "phones",
+                "mobilePhone": "mobile", "companyName": "company", "employeeId": "employee_id", "city": "city",
+                "country": "country"}
+
+
+def _person(u: dict, brief: bool = False) -> dict:
+    """A directory entry with empty fields dropped. Profile text is typed by people, so it is cleaned."""
+    keys = ("id", "displayName", "mail", "jobTitle", "department", "officeLocation") if brief else _PERSON_KEYS
+    out = {}
+    for k in keys:
+        v = u.get(k)
+        if isinstance(v, str):
+            v = clean_untrusted(v).strip()
+        elif isinstance(v, list):
+            v = [clean_untrusted(x).strip() for x in v if isinstance(x, str) and x.strip()]
+        if v:
+            out[_PERSON_KEYS[k]] = v
+    if u.get("@odata.type") and u["@odata.type"] != "#microsoft.graph.user":
+        out["kind"] = u["@odata.type"].rsplit(".", 1)[-1]  # e.g. orgContact among direct reports
+    return out
+
+
+def _user_path(ref: str) -> str:
+    return f"{GRAPH}/me" if ref == "me" else f"{GRAPH}/users/{urllib.parse.quote(ref, safe='@')}"
+
+
+def find_people(query: str, limit: int = 10) -> list[dict]:
+    """Search the directory by name or email prefix (Graph $search, as in the Teams search box)."""
+    q = (query or "").strip().replace('"', "").replace("\\", "")
+    if not q:
+        raise ValueError("empty query")
+    params = {"$search": f'"displayName:{q}" OR "mail:{q}" OR "userPrincipalName:{q}"', "$select": PERSON_FIELDS,
+              "$top": min(max(limit, 1), 50), "$count": "true"}
+    d = get_json(f"{GRAPH}/users", params, headers={"ConsistencyLevel": "eventual"})  # $search needs this header
+    return [_person(u) for u in d.get("value", [])[:limit]]
+
+
+def resolve_person(ref: str) -> dict:
+    """ref: "me", an object id, an email/UPN, or a name that matches one person. Returns the raw Graph user."""
+    ref = (ref or "").strip()
+    if not ref:
+        raise ValueError("empty person")
+    if ref == "me" or _GUID_RE.match(ref) or "@" in ref:
+        try:
+            return get_json(_user_path(ref), {"$select": PERSON_FIELDS})
+        except urllib.error.HTTPError as e:
+            if e.code != 404 or "@" not in ref:
+                raise
+        # mail can differ from the UPN (an alias): look it up by address instead
+        hits = get_json(f"{GRAPH}/users", {"$filter": f"mail eq '{ref.replace(chr(39), chr(39) * 2)}'",
+                                           "$select": PERSON_FIELDS}).get("value", [])
+        if len(hits) == 1:
+            return hits[0]
+        raise ValueError(f"no directory user with address {ref!r}")
+    q = ref.replace('"', "")
+    d = get_json(f"{GRAPH}/users", {"$search": f'"displayName:{q}"', "$select": PERSON_FIELDS, "$top": 25, "$count": "true"},
+                 headers={"ConsistencyLevel": "eventual"})
+    hits = d.get("value", [])
+    exact = [u for u in hits if (u.get("displayName") or "").casefold() == ref.casefold()]
+    if len(hits) == 1 or len(exact) == 1:
+        return hits[0] if len(hits) == 1 else exact[0]
+    raise ValueError(f"{'25 or more' if len(hits) >= 25 else len(hits)} people match {ref!r}" + (": " + "; ".join(
+        f"{u.get('displayName')} <{u.get('mail') or u.get('userPrincipalName')}>" for u in hits[:8]) if hits else "")
+        + ". Pass an email address")
+
+
+def get_person(ref: str, manager_levels: int = 1, direct_reports: bool = True, max_reports: int = 100) -> dict:
+    """Profile card plus the Organization tab: the manager chain (up to manager_levels, 0 for none) and the
+    direct reports. Read-only."""
+    u = resolve_person(ref)
+    out = _person(u)
+    chain, cur, seen = [], u, {u.get("id")}
+    for _ in range(min(max(manager_levels, 0), 15)):
+        try:
+            cur = get_json(f"{_user_path(cur['id'])}/manager", {"$select": PERSON_FIELDS})
+        except urllib.error.HTTPError as e:
+            if e.code == 404:  # the top of the chain has no manager
+                break
+            raise
+        if cur.get("id") in seen:  # a cycle in a misconfigured directory
+            break
+        seen.add(cur.get("id"))
+        chain.append(_person(cur, brief=True))
+    if manager_levels:
+        out["manager"] = chain[0] if chain else None
+        if len(chain) > 1:
+            out["manager_chain"] = chain  # nearest first, up to the top (or manager_levels)
+    if direct_reports:
+        reps = [_person(r, brief=True) for r in paged(f"{_user_path(u['id'])}/directReports",
+                                                      {"$select": PERSON_FIELDS, "$top": 100}, max_pages=10)]
+        reps.sort(key=lambda r: r.get("name", "").casefold())
+        out["direct_reports_count"] = len(reps)
+        out["direct_reports"] = reps[:max_reports]
+    return out
 
 
 # ------------------------------------------------------------------ html -> markdown

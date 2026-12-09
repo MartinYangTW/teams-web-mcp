@@ -3,6 +3,15 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0 anything may change.
 
+## 0.2.0
+
+- Read-only people lookup, the Teams profile card and its Organization tab, over Graph `/users`:
+  `teams.py people <query>` / MCP `teams_find_people` search the directory by name or email prefix;
+  `teams.py person <email|id|me|name> [--levels N] [--no-reports]` / MCP `teams_person` return email,
+  phones, office, title, department, company, the manager (or the chain up to N levels) and the direct
+  reports. An ambiguous name fails with the candidates; empty fields are left out; profile text is
+  cleaned of invisible characters. Presence is not offered (the token has no `Presence.Read`).
+
 ## 0.1.1
 
 - Your token is now sent only to `https://graph.microsoft.com/`: a paging link on another host is

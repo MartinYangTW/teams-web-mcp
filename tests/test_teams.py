@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sys
@@ -103,6 +104,80 @@ class BackupMarkerTests(unittest.TestCase):
                 tc.purge_exports(None)
                 self.assertTrue((root / "CACHEDIR.TAG").exists())  # purge removes folders, never the marker
                 self.assertEqual([p.name for p in root.iterdir()], ["CACHEDIR.TAG"])
+
+
+def _fake_graph(routes):
+    """get_json stand-in: routes maps a URL suffix to a response dict or an HTTP status code."""
+    calls = []
+
+    def fake(url, params=None, headers=None):
+        calls.append((url, params, headers))
+        for suffix, resp in routes.items():
+            if url.endswith(suffix):
+                if isinstance(resp, int):
+                    raise tc.urllib.error.HTTPError(url, resp, "x", {}, io.BytesIO())
+                return resp
+        raise AssertionError("unexpected " + url)
+    return fake, calls
+
+
+class PeopleTests(unittest.TestCase):
+    ALICE = {"id": "a1", "displayName": "Alice\u200b Wu", "mail": "alice@x.com", "jobTitle": "", "businessPhones": ["+1 1", ""],
+             "officeLocation": "B2-301", "mobilePhone": None}
+
+    def test_person_card_manager_chain_and_reports(self):
+        fake, calls = _fake_graph({
+            "/users/alice@x.com": self.ALICE,
+            "/users/a1/manager": {"id": "b1", "displayName": "Bob"},
+            "/users/b1/manager": {"id": "c1", "displayName": "Carol"},
+            "/users/c1/manager": 404,
+            "/users/a1/directReports": {"value": [{"id": "d1", "displayName": "dan"},
+                                                  {"id": "e1", "displayName": "Eve", "@odata.type": "#microsoft.graph.orgContact"}]}})
+        with mock.patch.object(tc, "get_json", side_effect=fake):
+            r = tc.get_person("alice@x.com", manager_levels=15)
+        self.assertEqual(r["name"], "Alice Wu")  # invisible characters removed
+        self.assertEqual(r["phones"], ["+1 1"])
+        self.assertNotIn("title", r)  # empty fields dropped
+        self.assertNotIn("mobile", r)
+        self.assertEqual(r["office"], "B2-301")
+        self.assertEqual(r["manager"]["name"], "Bob")
+        self.assertEqual([m["name"] for m in r["manager_chain"]], ["Bob", "Carol"])
+        self.assertEqual(r["direct_reports_count"], 2)
+        self.assertEqual([d["name"] for d in r["direct_reports"]], ["dan", "Eve"])
+        self.assertEqual(r["direct_reports"][1]["kind"], "orgContact")
+        self.assertTrue(all(u.startswith("https://graph.microsoft.com/v1.0/") for u, _, _ in calls))
+
+    def test_manager_cycle_stops(self):
+        fake, _ = _fake_graph({"/me": self.ALICE, "/users/a1/manager": {"id": "b1", "displayName": "Bob"},
+                               "/users/b1/manager": {"id": "a1", "displayName": "Alice"}})
+        with mock.patch.object(tc, "get_json", side_effect=fake):
+            r = tc.get_person("me", manager_levels=15, direct_reports=False)
+        self.assertEqual([m["name"] for m in r["manager_chain"]] if "manager_chain" in r else [r["manager"]["name"]], ["Bob"])
+        self.assertNotIn("direct_reports", r)
+
+    def test_alias_address_falls_back_to_mail_filter_and_quotes_are_escaped(self):
+        fake, calls = _fake_graph({"/users/o%27neil@x.com": 404, "/users": {"value": [self.ALICE]}})
+        with mock.patch.object(tc, "get_json", side_effect=fake):
+            self.assertEqual(tc.resolve_person("o'neil@x.com")["id"], "a1")
+        self.assertEqual(calls[1][1]["$filter"], "mail eq 'o''neil@x.com'")
+
+    def test_name_must_match_one_person(self):
+        two = {"value": [{"displayName": "Ann Lee"}, {"displayName": "Ann Lin", "mail": "al@x.com"}]}
+        fake, calls = _fake_graph({"/users": two})
+        with mock.patch.object(tc, "get_json", side_effect=fake):
+            with self.assertRaises(ValueError) as e:
+                tc.resolve_person("Ann")
+            self.assertIn("al@x.com", str(e.exception))
+            self.assertEqual(tc.resolve_person("ann lin")["mail"], "al@x.com")  # an exact name wins
+        self.assertEqual(calls[0][2], {"ConsistencyLevel": "eventual"})
+
+    def test_search_strips_quotes_from_the_query(self):
+        fake, calls = _fake_graph({"/users": {"value": [self.ALICE]}})
+        with mock.patch.object(tc, "get_json", side_effect=fake):
+            self.assertEqual(tc.find_people('al" OR "x')[0]["mail"], "alice@x.com")
+        self.assertEqual(calls[0][1]["$search"].count('"'), 6)  # only the three phrases the tool builds
+        with self.assertRaises(ValueError):
+            tc.find_people('  ""  ')
 
 
 class PurgeTests(unittest.TestCase):
