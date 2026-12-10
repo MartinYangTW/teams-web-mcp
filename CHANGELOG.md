@@ -3,6 +3,12 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0 anything may change.
 
+## Unreleased
+
+- The `auth:` error now says whether the `graph.microsoft.com` token is missing or how long ago it expired,
+  and that a valid mail token does not help, with the commands that refresh it (`owm.py keepalive`,
+  `owm.py token --aud graph`). Tests cover the message.
+
 ## 0.2.0
 
 - Read-only people lookup, the Teams profile card and its Organization tab, over Graph `/users`:

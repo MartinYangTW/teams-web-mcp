@@ -200,5 +200,35 @@ class PurgeTests(unittest.TestCase):
             self.assertTrue(root.joinpath("link").is_symlink())
 
 
+
+class TokenContractTests(unittest.TestCase):
+    def _with_tokens(self, data):
+        d = tempfile.mkdtemp()
+        path = Path(d) / "token.json"
+        path.write_text(json.dumps(data))
+        return mock.patch.object(tc, "TOKEN_PATH", path)
+
+    def test_expired_graph_token_is_explained_even_if_the_outlook_token_is_fresh(self):
+        now = __import__("time").time()
+        data = {"https://outlook.office.com": {"token": "o", "exp": now + 3600, "scp": ""},
+                "https://graph.microsoft.com": {"token": "g", "exp": now - 600, "scp": ""}}
+        with self._with_tokens(data), self.assertRaises(tc.AuthError) as cm:
+            tc._bearer()
+        msg = str(cm.exception)
+        self.assertIn("expired 10 min ago", msg)
+        self.assertIn("owm.py token --aud graph", msg)
+        self.assertNotIn("\"g\"", msg)
+
+    def test_missing_graph_token_is_explained(self):
+        with self._with_tokens({"https://outlook.office.com": {"token": "o", "exp": 9e9, "scp": ""}}), \
+                self.assertRaises(tc.AuthError) as cm:
+            tc._bearer()
+        self.assertIn("no graph.microsoft.com token", str(cm.exception))
+
+    def test_valid_graph_token_is_used(self):
+        with self._with_tokens({"https://graph.microsoft.com": {"token": "g", "exp": 9e9, "scp": ""}}):
+            self.assertEqual(tc._bearer(), "g")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -64,7 +64,19 @@ def _bearer() -> str:
     for aud, t in load_tokens().items():
         if "graph.microsoft" in aud and t["exp"] - now > 60:
             return t["token"]
-    raise AuthError("no valid graph.microsoft.com token; sign in with outlook-web-mcp so token.json is refreshed")
+    raise AuthError(_why_no_token(now))
+
+
+def _why_no_token(now: float) -> str:
+    """Say what is wrong with the graph token, and who refreshes it. This tool never refreshes anything."""
+    exps = [t["exp"] for a, t in load_tokens().items() if "graph.microsoft" in a]
+    if not exps:
+        what = f"no graph.microsoft.com token in {TOKEN_PATH}"
+    else:
+        ago = int(now - max(exps))
+        what = f"the graph.microsoft.com token in {TOKEN_PATH} " + (f"expired {ago // 60} min ago" if ago > 0 else "expires within a minute")
+    return (what + ". Only outlook-web-mcp writes this file, and the mail token being valid does not mean this one is: "
+            "start `owm.py keepalive`, or run `owm.py token --aud graph` (`owm.py login` if it says need-login)")
 
 
 def clean_untrusted(text: str) -> str:
