@@ -3,6 +3,7 @@
 | people <name or email> | person <email, id, me or name> [--levels N] [--no-reports] | status
 | recent | search [query] | sent [query] | show <id> | thread <id or chat>
 | poll | backfill [--days N] | purge [--keep-days N] --yes
+| reply <id> --text T | compose --to <chat or person> --text T   (local draft files; nothing is sent)
 | login | token | token-check | logout | keepalive | keepalive-log"""
 from __future__ import annotations
 
@@ -48,6 +49,13 @@ def main() -> int:
     h = sp.add_parser("show", help="one message with its full text"); h.add_argument("id", help="chat-id/message-id")
     d = sp.add_parser("thread", help="the conversation of a message or chat, oldest first")
     d.add_argument("id", help="message id (chat-id/message-id), chat id or unique title"); d.add_argument("--limit", type=int, default=50)
+    rp = sp.add_parser("reply", help="write a local draft answering a message (nothing is sent)")
+    rp.add_argument("id", help="chat-id/message-id")
+    cp = sp.add_parser("compose", help="write a local draft for a chat (nothing is sent)")
+    cp.add_argument("--to", required=True, help="chat id, unique title, or a person's name for your 1:1 chat")
+    for x in (rp, cp):
+        g = x.add_mutually_exclusive_group(required=True)
+        g.add_argument("--text"); g.add_argument("--text-file")
     pl = sp.add_parser("poll", help="store messages that arrived since the last poll")
     pl.add_argument("--days", type=int, default=3, help="how far the first poll goes back")
     bf = sp.add_parser("backfill", help="store the last N days of messages")
@@ -67,6 +75,13 @@ def main() -> int:
             r = tc.list_chats(n.type, n.topic, n.limit)
         elif n.cmd == "export":
             r = tc.export_chat(n.chat, n.out, n.since, not n.no_images, n.files)
+        elif n.cmd in ("reply", "compose"):
+            if n.text_file:
+                with open(n.text_file, encoding="utf-8") as fh:
+                    body = fh.read()
+            else:
+                body = n.text
+            r = store.reply_draft(n.id, body) if n.cmd == "reply" else store.compose_draft(n.to, body)
         elif n.cmd == "poll":
             r = store.poll(max(n.days, 0))
         elif n.cmd == "backfill":
@@ -116,7 +131,7 @@ def main() -> int:
     except tc.AuthError as ex:
         print(f"auth: {ex}", file=sys.stderr)
         return 2
-    except (ValueError, urllib.error.HTTPError) as ex:  # e.g. a title or name matching several, or a Graph error
+    except (OSError, ValueError, urllib.error.HTTPError) as ex:  # e.g. a title or name matching several, or a Graph error
         print(f"error: {ex}", file=sys.stderr)
         return 1
     print(json.dumps(r, ensure_ascii=False, indent=1))

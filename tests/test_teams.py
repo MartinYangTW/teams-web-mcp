@@ -356,6 +356,63 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(self.store.DB_PATH.exists())
 
 
+class DraftTests(unittest.TestCase):
+    CHATS = [{"id": CID, "chatType": "oneOnOne", "topic": None, "webUrl": "https://teams.microsoft.com/l/chat/x",
+              "members": [{"userId": "me", "displayName": "Me"}, {"userId": "pat", "displayName": "Pat Lee"}]},
+             {"id": "19:grp@thread.v2", "chatType": "group", "topic": "Pat and team", "members": [{"userId": "pat", "displayName": "Pat Lee"}]},
+             {"id": "19:two@thread.v2", "chatType": "group", "topic": "Release", "members": [{"userId": "sam", "displayName": "Sam"}]}]
+
+    def setUp(self):
+        import teamsstore
+        self.store = teamsstore
+        home = Path(tempfile.mkdtemp()) / "data"
+        self.requests = []
+
+        def urlopen(req, timeout=60):
+            self.requests.append((req.get_method(), req.data))
+            url = req.full_url.split("?")[0]
+            if url.endswith("/me"):
+                body = {"id": "me"}
+            elif url.endswith("/me/chats"):
+                body = {"value": self.CHATS}
+            elif url.endswith("/messages/7"):
+                body = _msg("7", "2026-12-01T00:00:00Z", "pat", "when is the build?")
+            else:
+                body = self.CHATS[0]
+            return io.BytesIO(json.dumps(body).encode())
+
+        for p in (mock.patch.object(teamsstore, "HOME", home), mock.patch.object(teamsstore, "DB_PATH", home / "messages.db"),
+                  mock.patch.object(tc, "_bearer", lambda: "t"), mock.patch("urllib.request.urlopen", urlopen)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_reply_and_compose_write_private_files_and_only_read_from_graph(self):
+        r = self.store.reply_draft(f"{CID}/7", "Friday.")
+        f = Path(r["draft_file"])
+        self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
+        body = f.read_text()
+        self.assertIn("Not sent", body)
+        self.assertIn("Replying to Pat", body)
+        self.assertTrue(body.endswith("----- text to paste -----\nFriday.\n"))
+        self.assertFalse(r["sent"])
+        self.assertEqual(self.store.compose_draft("pat lee", "Hi")["chat_id"], CID)  # a name means the 1:1 chat
+        self.assertEqual(self.store.compose_draft("release", "Hi")["chat"], "Release")
+        self.assertEqual({m for m, _ in self.requests}, {"GET"})
+        self.assertEqual({d for _, d in self.requests}, {None})
+
+    def test_unclear_target_and_empty_text_write_nothing(self):
+        self.assertRaisesRegex(ValueError, "no chat matches", self.store.compose_draft, "nobody", "Hi")
+        self.assertRaisesRegex(ValueError, "empty", self.store.compose_draft, "release", "  ")
+        self.assertFalse((self.store.HOME / "drafts").exists())
+
+    def test_purge_removes_drafts(self):
+        f = Path(self.store.compose_draft("release", "Hi")["draft_file"])
+        self.assertEqual(self.store.purge(dry_run=True)["drafts"], 1)
+        self.assertEqual(self.store.purge(30)["drafts"], 0)
+        self.assertEqual(self.store.purge()["drafts"], 1)
+        self.assertFalse(f.exists())
+
+
 class SignInCommands(unittest.TestCase):
     def _run(self, *argv):
         import contextlib

@@ -1,7 +1,9 @@
-"""Local copy of chat messages for teams-web-mcp: poll, backfill, purge, and searching without Graph.
+"""Local files of teams-web-mcp: the message database (poll, backfill, purge, searching without Graph) and
+reply drafts.
 
-The database holds private conversations in plain text. It is created 0600 in a 0700 directory and is only
-written by poll and backfill. Nothing here notifies anyone: a caller that wants that runs poll and reads the
+Both hold private conversations in plain text, created 0600 in a 0700 directory. The database is written only
+by poll and backfill, drafts only by reply and compose. A draft is a text file: nothing here can send a message,
+every request to Graph is a GET. Nothing here notifies anyone: a caller that wants that runs poll and reads the
 counts or `recent --local`.
 """
 from __future__ import annotations
@@ -11,6 +13,7 @@ import json
 import os
 import sqlite3
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -166,10 +169,20 @@ def _delete_older(con, keep_days: int) -> int:
     return n
 
 
+def _old_drafts(keep_days: int | None) -> list[Path]:
+    cutoff = None if keep_days is None else time.time() - keep_days * 86400
+    return [p for p in sorted((HOME / "drafts").glob("*.txt")) if cutoff is None or p.stat().st_mtime < cutoff]
+
+
 def purge(keep_days: int | None = None, dry_run: bool = False) -> dict:
-    """Delete stored messages. keep_days=None removes the database file; otherwise only older messages."""
+    """Delete stored messages and drafts. keep_days=None removes the database file and every draft; otherwise
+    only what is older."""
+    drafts = _old_drafts(keep_days)
+    if not dry_run:
+        for p in drafts:
+            p.unlink()
     if not DB_PATH.exists():
-        return {"messages": 0, "database": False}
+        return {"messages": 0, "database": False, "drafts": len(drafts)}
     con = connect()
     try:
         if keep_days is None:
@@ -186,7 +199,7 @@ def purge(keep_days: int | None = None, dry_run: bool = False) -> dict:
     if not dry_run and keep_days is None:
         for suffix in ("", "-journal", "-wal", "-shm"):
             Path(str(DB_PATH) + suffix).unlink(missing_ok=True)
-    return {"messages": n, "database": keep_days is None}
+    return {"messages": n, "database": keep_days is None, "drafts": len(drafts)}
 
 
 # ------------------------------------------------------------------ reading the store
@@ -245,3 +258,69 @@ def query(text: str = "", sender: str = "", since: str = "", chat: str = "", to:
                 "messages": out}
     finally:
         con.close()
+
+
+# ------------------------------------------------------------------ drafts (local text files; nothing is sent)
+NOT_SENT = "Not sent. Open the chat and paste the text yourself."
+
+
+def _draft_chat(ref: str) -> dict:
+    """The one chat a draft is for: a chat id, a unique title, or a person's name (your 1:1 chat with them)."""
+    if ref.startswith("19:"):
+        return tc.get_json(f"{tc.GRAPH}/me/chats/{urllib.parse.quote(ref)}", {"$expand": "members"})
+    me = tc.my_id()
+    low = ref.casefold()
+    params = {"$top": 50, "$expand": "members"}
+    hits = []
+    for c in tc.paged(f"{tc.GRAPH}/me/chats", params, max_pages=40):
+        others = [m.get("displayName") or "" for m in c.get("members", []) if m.get("userId") != me]
+        if low in ((c.get("topic") or "") + " " + " ".join(others)).casefold():
+            hits.append(c)
+    direct = [c for c in hits if c.get("chatType") == "oneOnOne"]
+    for pick in (hits, [c for c in hits if low in (c.get("topic") or "").casefold()], direct):
+        if len(pick) == 1:
+            return pick[0]
+    if not hits:
+        raise ValueError(f"no chat matches {ref!r}. A new chat cannot be created here; start it in Teams")
+    raise ValueError(f"{len(hits)} chats match {ref!r}: " + "; ".join(
+        f"{tc._chat_label(c, me)} [{c['id']}]" for c in hits[:8]) + ". Pass the chat id")
+
+
+def _write_draft(chat: dict, text: str, quoted: dict | None = None) -> dict:
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("the draft text is empty")
+    me = tc.my_id()
+    label = tc._chat_label(chat, me)
+    members = [tc.clean_untrusted(m.get("displayName") or "") for m in chat.get("members", []) if m.get("userId") != me]
+    link = chat.get("webUrl") or ""
+    head = [NOT_SENT, f"Chat: {label}", f"Members besides you: {len(members)} ({', '.join(members[:8])}{', ...' if len(members) > 8 else ''})",
+            f"Chat id: {chat['id']}"]
+    if link:
+        head.append(f"Open: {link}")
+    if quoted:
+        excerpt = " ".join(quoted["text"].split())[:200]
+        head.append(f"Replying to {quoted['from']} ({quoted['time']}): {excerpt}")
+    tc._private_dir(HOME)
+    tc._mark_not_for_backup(HOME)
+    folder = tc._private_dir(HOME / "drafts")
+    stem = f"{time.strftime('%Y%m%d-%H%M%S')}-{tc._slug(label, 40)}"
+    path, n = folder / f"{stem}.txt", 1
+    while path.exists():
+        n += 1
+        path = folder / f"{stem}-{n}.txt"
+    tc._write_private(path, "\n".join(head) + "\n----- text to paste -----\n" + text + "\n")
+    return {"ok": True, "sent": False, "draft_file": str(path), "chat": label, "chat_id": chat["id"],
+            "members": members[:12], "open": link, "text": text, "note": NOT_SENT}
+
+
+def reply_draft(msg_id: str, text: str) -> dict:
+    """Write a draft answering one message. Nothing is sent."""
+    cid, _ = tc.split_id(msg_id)
+    quoted = tc.show_message(msg_id)
+    return _write_draft(_draft_chat(cid), text, quoted)
+
+
+def compose_draft(to: str, text: str) -> dict:
+    """Write a draft for a chat (id, title, or a person's name). Nothing is sent."""
+    return _write_draft(_draft_chat(to), text)

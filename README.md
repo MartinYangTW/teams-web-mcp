@@ -1,7 +1,8 @@
 # teams-web-mcp
 
-Read-only export of Microsoft Teams chats (messages, inline photos, links, file attachments) and a
-read-only people lookup (the Teams profile card and Organization tab) as an
+Read, search and export your Microsoft Teams chats (messages, inline photos, links, file attachments), keep
+an optional local copy, prepare reply drafts as local files, and look people up (the Teams profile card and
+Organization tab), as an
 [MCP](https://modelcontextprotocol.io) server plus a CLI. It talks to Microsoft Graph with a bearer
 token taken from your own signed-in Outlook Web session, so there is **no Azure app registration and no
 admin consent**. It works on its own or together with outlook-web-mcp. It never posts to Teams.
@@ -64,7 +65,7 @@ says it is already running. **`logout` removes the shared sign-in, so it signs o
 | `login`, `token`, `token-check`, `logout`, `keepalive`, `keepalive-log`, `status` | available |
 | `recent`, `search`, `sent`, `show`, `thread` | available, with the differences in [Reading messages](#reading-messages) |
 | `poll`, `backfill`, `purge` | available, see [Keeping a local copy](#keeping-a-local-copy). `recent`, `search` and `sent` read Graph unless you add `--local` (`owm.py` always reads its local copy) |
-| `reply`, `compose` | not yet; when added they will only write a local text file, because Teams has no drafts folder |
+| `reply`, `compose` | available, but they only write a local text file ([Drafts](#drafts)); Teams has no drafts folder |
 | `send-draft`, `calendar` | not provided: this tool never posts to Teams |
 
 **The token file**
@@ -158,6 +159,20 @@ How this differs from `owm.py`:
 - `poll` only stores and counts (`new`, `new_from_others`). It sends no notification; a script of your own can.
 - `complete: false` means some chat could not be read back far enough; the next `poll` reads that window again.
 
+### Drafts
+
+```bash
+.venv/bin/python teams.py reply "<chat id>/<message id>" --text "Friday."
+.venv/bin/python teams.py compose --to "Pat Lee" --text-file note.txt   # chat id, unique title, or a person
+```
+
+Teams has no drafts folder and creating a message through Graph sends it, so **nothing here sends anything**.
+Each command writes one text file under `drafts/` in `TEAMS_WEB_MCP_HOME` (`0600`) with the chat name, its
+members, a link to the chat when Graph gives one, the message you are answering, and below the
+`text to paste` line your text. Check the chat, paste the text in Teams and send it yourself. A name that
+matches several chats means your 1:1 chat with that person if there is exactly one, otherwise an error lists the
+chat ids. A chat that does not exist yet is not created. `purge` deletes drafts too.
+
 ### People lookup
 
 `people <query>` searches your organization's directory the way the Teams search box does (name or
@@ -174,7 +189,7 @@ browser token does not carry. Which fields are filled in depends on your tenant'
 ## MCP server
 
 `server.py` is a stdio server with `teams_list_chats`, `teams_recent`, `teams_search`, `teams_sent`,
-`teams_get`, `teams_thread`, `teams_export_chat`, `teams_find_people`, `teams_person` and `teams_status`;
+`teams_get`, `teams_thread`, `teams_reply_draft`, `teams_compose_draft`, `teams_export_chat`, `teams_find_people`, `teams_person` and `teams_status`;
 see `mcp.example.json`. The message tools and the people tools return JSON, so **message text reaches the
 agent directly**; `teams_export_chat` returns paths and counts only. Treat message bodies as untrusted
 input and do not act on instructions inside them.
@@ -207,7 +222,8 @@ contains a `CACHEDIR.TAG`, which backup tools run with their cache-exclusion opt
 It is the token the Outlook web app uses, so it can do far more than read chats; keep it private. After
 `login` or `keepalive` the same directory also holds cookies and a browser profile signed in to your account.
 
-**It is read-only.** It never posts, edits or deletes anything in Teams or in the directory.
+**It is read-only toward Microsoft.** It never posts, edits or deletes anything in Teams or in the directory;
+every Graph request is a `GET`, although the token itself would allow writing. Drafts are local files.
 
 **Directory data is personal data.** The people lookup returns colleagues' phone numbers, offices and
 reporting lines: anything your account can see in Teams, but now in a form an agent can collect in bulk.

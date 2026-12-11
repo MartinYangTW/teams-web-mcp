@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0 any
 
 ## Unreleased
 
+- `reply` and `compose` (MCP: `teams_reply_draft`, `teams_compose_draft`) write a local draft file to paste
+  into Teams yourself. Nothing is ever sent; a test checks that only `GET` requests are made.
 - Optional local copy: `poll`, `backfill`, `purge`, and `--local` for `recent`, `search` and `sent` (MCP:
   `local=true`). `TEAMS_WEB_MCP_KEEP_DAYS` limits how long messages are kept.
 - `recent`, `search`, `sent`, `show` and `thread` (MCP: `teams_recent`, `teams_search`, `teams_sent`,
