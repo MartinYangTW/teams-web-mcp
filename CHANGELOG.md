@@ -5,6 +5,9 @@ and versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0 any
 
 ## Unreleased
 
+- `recent`, `search`, `sent`, `show` and `thread` (MCP: `teams_recent`, `teams_search`, `teams_sent`,
+  `teams_get`, `teams_thread`). Graph's message search is not available with this token, so searching reads the
+  most recently active chats and reports how far it looked.
 - Works without outlook-web-mcp: `login`, `token`, `token-check`, `logout`, `keepalive` and `keepalive-log`,
   from files shared with that project (`authstore.py`, `session.py`, `sessioncli.py`). Playwright is needed only
   for these (`requirements-session.txt`). `logout` signs out both tools.

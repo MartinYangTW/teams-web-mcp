@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -219,6 +220,195 @@ def resolve_chat(ref: str) -> tuple[str, str]:
     if len(hits) != 1:
         raise ValueError(f"{len(hits)} chats match {ref!r}: " + "; ".join(f"{h['topic']} [{h['chat_id']}]" for h in hits[:8]))
     return hits[0]["chat_id"], hits[0]["topic"]
+
+
+# ------------------------------------------------------------------ messages (recent, search, sent, show, thread)
+# Graph's message search (/search/query) needs ChannelMessage.Read.All, which the browser token does not carry
+# (HTTP 403, checked). So these commands read the chats with the newest activity and filter here; every answer
+# says how far it looked in "scope", so "nothing found" is never mistaken for "there is nothing".
+PREVIEW = 500
+READERS = 4  # chats read at the same time; _open() waits and retries when Graph throttles
+_IMG_MD = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+
+
+def split_id(msg_id: str) -> tuple[str, str]:
+    """A message id here is "<chat id>/<message id>", as printed by the other commands."""
+    chat, sep, mid = msg_id.rpartition("/")
+    if not sep or not chat.startswith("19:") or not mid.isdigit():
+        raise ValueError(f"not a message id (expected 19:...@.../1234): {msg_id!r}")
+    return chat, mid
+
+
+def _since(since: str, days: int) -> str:
+    """ISO UTC lower bound: `since` (date or time) if given, else `days` ago."""
+    if not since:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - max(days, 0) * 86400))
+    if not re.match(r"^\d{4}-\d\d-\d\d(T[0-9:.]+Z)?$", since):
+        raise ValueError("--since must look like 2026-12-01 or 2026-12-01T00:00:00Z")
+    return since if "T" in since else since + "T00:00:00Z"
+
+
+def my_id() -> str:
+    return get_json(f"{GRAPH}/me", {"$select": "id"})["id"]
+
+
+def _chat_label(c: dict, me: str = "") -> str:
+    if c.get("topic"):
+        return clean_untrusted(c["topic"])
+    names = [m.get("displayName") for m in c.get("members", []) if m.get("displayName") and m.get("userId") != me]
+    return clean_untrusted(", ".join(names[:4])) or "(no topic)"
+
+
+def _message(m: dict, chat_id: str, chat: str, full: bool = False) -> dict:
+    who = m.get("from") or {}
+    user = who.get("user") or who.get("application") or {}
+    body = m.get("body") or {}
+    text = body.get("content") or ""
+    if (body.get("contentType") or "").lower() == "html":
+        text = to_markdown(text)
+    text = clean_untrusted(_IMG_MD.sub("[image]", text)).strip()
+    out = {"id": f"{chat_id}/{m['id']}", "time": m.get("createdDateTime"), "chat": chat,
+           "from": clean_untrusted(user.get("displayName") or "?"),
+           "text": text if full or len(text) <= PREVIEW else text[:PREVIEW] + "..."}
+    files = [clean_untrusted(a["name"]) for a in m.get("attachments") or [] if a.get("name")]
+    if files:
+        out["files"] = files
+    return out
+
+
+def _is_message(m: dict) -> bool:
+    return m.get("messageType") == "message" and not m.get("deletedDateTime")
+
+
+def chat_messages(chat_id: str, since: str, max_pages: int = 4) -> tuple[list[dict], bool]:
+    """Raw messages of one chat newer than `since`, newest first, and whether it stopped before reaching it."""
+    url = f"{GRAPH}/me/chats/{urllib.parse.quote(chat_id)}/messages"
+    params, out = {"$top": 50, "$orderby": "createdDateTime desc"}, []
+    for _ in range(max_pages):
+        d = get_json(url, params)
+        for m in d.get("value", []):
+            if (m.get("createdDateTime") or "") < since:
+                return out, False
+            out.append(m)
+        url, params = d.get("@odata.nextLink"), None
+        if not url:
+            return out, False
+        _graph_only(url)
+    return out, True
+
+
+def active_chats(since: str, max_chats: int) -> tuple[list[dict], bool]:
+    """Chats with a message newer than `since`, most recently active first, and whether max_chats cut the list."""
+    params = {"$top": 50, "$expand": "members,lastMessagePreview", "$orderby": "lastMessagePreview/createdDateTime desc"}
+    out = []
+    for c in paged(f"{GRAPH}/me/chats", params, max_pages=10):
+        last = (c.get("lastMessagePreview") or {}).get("createdDateTime") or ""
+        if last < since:
+            return out, False
+        if len(out) >= max_chats:
+            return out, True
+        out.append(c)
+    return out, False
+
+
+def _scan(match, since: str, chat: str, max_chats: int, limit: int, me: str, to: str = "") -> dict:
+    if chat:
+        cid, topic = resolve_chat(chat)
+        chats, cut, pages = [{"id": cid, "topic": topic}], False, 20
+    else:
+        chats, cut = active_chats(since, max_chats)
+        pages = 4
+    if to:
+        chats = [c for c in chats if to.lower() in (
+            _chat_label(c, me) + " " + " ".join(m.get("displayName") or "" for m in c.get("members", []))).lower()]
+    with ThreadPoolExecutor(max_workers=READERS) as pool:  # one request takes about a second
+        read = list(pool.map(lambda c: chat_messages(c["id"], since, pages), chats))
+    hits, unfinished = [], []
+    for c, (msgs, more) in zip(chats, read):
+        label = _chat_label(c, me)
+        if more:
+            unfinished.append(label)
+        hits += [x for x in (_message(m, c["id"], label) for m in msgs if _is_message(m) and match(m)) if x]
+    hits.sort(key=lambda x: x["time"] or "", reverse=True)
+    scope = {"since": since, "chats_read": len(chats), "more_chats_not_read": cut,
+             "chats_not_read_back_to_since": unfinished, "matches": len(hits)}
+    return {"scope": scope, "messages": hits[:limit]}
+
+
+def search_messages(query: str = "", sender: str = "", since: str = "", days: int = 14, chat: str = "",
+                    max_chats: int = 30, limit: int = 20) -> dict:
+    """Messages whose text or file name contains `query` (and whose sender contains `sender`)."""
+    if not query and not sender:
+        raise ValueError("give a query or --sender")
+    q, s = query.casefold(), sender.casefold()
+
+    def match(m):
+        x = _message(m, "", "", full=True)
+        return q in (x["text"] + " " + " ".join(x.get("files", []))).casefold() and s in x["from"].casefold()
+
+    return _scan(match, _since(since, days), chat, max_chats, limit, my_id())
+
+
+def sent_messages(query: str = "", to: str = "", since: str = "", days: int = 14, max_chats: int = 30,
+                  limit: int = 20) -> dict:
+    """Messages you sent, optionally containing `query`, in chats whose title or members contain `to`."""
+    me, q = my_id(), query.casefold()
+
+    def match(m):
+        return ((m.get("from") or {}).get("user") or {}).get("id") == me and q in _message(m, "", "", full=True)["text"].casefold()
+
+    return _scan(match, _since(since, days), "", max_chats, limit, me, to)
+
+
+def recent_messages(days: int = 3, limit: int = 30, max_chats: int = 30) -> dict:
+    """The newest messages across your chats. Stops reading once no further chat can have a newer one."""
+    me, since = my_id(), _since("", days)
+    chats, cut = active_chats(since, max_chats)
+    hits, read, unfinished = [], 0, []
+    for c in chats:
+        if len(hits) >= limit and (c.get("lastMessagePreview") or {}).get("createdDateTime", "") <= hits[limit - 1]["time"]:
+            cut = False  # every chat left is older than the limit-th newest message
+            break
+        msgs, more = chat_messages(c["id"], since, 1)
+        read += 1
+        label = _chat_label(c, me)
+        if more and len(msgs) < limit:
+            unfinished.append(label)
+        hits += [_message(m, c["id"], label) for m in msgs if _is_message(m)]
+        hits.sort(key=lambda x: x["time"] or "", reverse=True)
+    scope = {"since": since, "chats_read": read, "more_chats_not_read": cut, "chats_not_read_back_to_since": unfinished}
+    return {"scope": scope, "messages": hits[:limit]}
+
+
+def show_message(msg_id: str) -> dict:
+    cid, mid = split_id(msg_id)
+    m = get_json(f"{GRAPH}/me/chats/{urllib.parse.quote(cid)}/messages/{mid}")
+    return _message(m, cid, resolve_chat(cid)[1], full=True)
+
+
+def thread_messages(ref: str, limit: int = 50, cap: int = 500) -> dict:
+    """The conversation of a message id or a chat (id or unique title), oldest first, with full text. Teams chats
+    have no sub-threads, so this is the chat itself: the newest `limit` messages, read further back (up to `cap`)
+    when needed to include the given message."""
+    target = ""
+    if "/" in ref and ref.startswith("19:"):
+        ref, target = split_id(ref)
+    cid, topic = resolve_chat(ref)
+    url = f"{GRAPH}/me/chats/{urllib.parse.quote(cid)}/messages"
+    params, got, found = {"$top": 50, "$orderby": "createdDateTime desc"}, [], not target
+    while url and len(got) < cap and not (len(got) >= limit and found):
+        d = get_json(url, params)
+        for m in d.get("value", []):
+            if len(got) >= limit and found:
+                break
+            found = found or m.get("id") == target
+            if _is_message(m):
+                got.append(m)
+        url, params = d.get("@odata.nextLink"), None
+        if url:
+            _graph_only(url)
+    return {"chat": topic, "chat_id": cid, "older_messages_exist": bool(url), "asked_message_included": found,
+            "messages": [_message(m, cid, topic, full=True) for m in reversed(got)]}
 
 
 # ------------------------------------------------------------------ people (read-only directory lookup)

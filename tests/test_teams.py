@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -238,6 +239,59 @@ class SharedFiles(unittest.TestCase):
             self.skipTest("outlook-web-mcp is not checked out next to this repository")
         for name in ("authstore.py", "session.py", "sessioncli.py"):
             self.assertEqual((here / name).read_text(), (other / name).read_text(), name)
+
+
+CID = "19:abc@thread.v2"
+
+
+def _msg(mid, when, who, text, kind="message", **more):
+    return {"id": mid, "createdDateTime": when, "messageType": kind, "from": {"user": {"id": who, "displayName": who.title()}},
+            "body": {"contentType": "html", "content": f"<p>{text}</p>"}, **more}
+
+
+class MessageTests(unittest.TestCase):
+    def setUp(self):
+        now = time.time()
+        at = lambda h: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - h * 3600))
+        self.msgs = [_msg("3", at(1), "me", "I will send the log"), _msg("2", at(2), "pat", "Please send the LOG\u200b file"),
+                     _msg("9", at(3), "pat", "joined", kind="systemEventMessage"), _msg("1", at(24 * 40), "pat", "old log")]
+        chats = {"value": [{"id": CID, "topic": "", "members": [{"userId": "me", "displayName": "Me"}, {"userId": "pat", "displayName": "Pat"}],
+                            "lastMessagePreview": {"createdDateTime": at(1)}}]}
+
+        def get_json(url, params=None, headers=None):
+            if url.endswith("/me"):
+                return {"id": "me"}
+            if url.endswith("/me/chats"):
+                return chats
+            if url.endswith("/messages"):
+                return {"value": self.msgs}
+            if url.rsplit("/", 1)[-1].isdigit():
+                return next(m for m in self.msgs if m["id"] == url.rsplit("/", 1)[-1])
+            return {"topic": "Log chat"}
+        self.patch = mock.patch.object(tc, "get_json", get_json)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def test_search_matches_text_and_sender_inside_the_window_and_says_how_far_it_looked(self):
+        r = tc.search_messages("log", sender="pat")
+        self.assertEqual([m["id"] for m in r["messages"]], [f"{CID}/2"])  # not the old one, not mine
+        self.assertEqual(r["messages"][0]["text"], "Please send the LOG file")  # invisible character removed
+        self.assertEqual(r["messages"][0]["chat"], "Pat")  # a chat without a title is named after the others
+        self.assertEqual((r["scope"]["chats_read"], r["scope"]["more_chats_not_read"]), (1, False))
+        self.assertRaises(ValueError, tc.search_messages)
+        self.assertRaises(ValueError, tc.search_messages, "x", since="last week")
+
+    def test_sent_and_recent(self):
+        self.assertEqual([m["id"] for m in tc.sent_messages()["messages"]], [f"{CID}/3"])
+        self.assertEqual(tc.sent_messages(to="nobody")["scope"]["chats_read"], 0)
+        self.assertEqual([m["id"] for m in tc.recent_messages(limit=5)["messages"]], [f"{CID}/3", f"{CID}/2"])
+
+    def test_show_and_thread(self):
+        self.assertEqual(tc.show_message(f"{CID}/2")["from"], "Pat")
+        self.assertRaises(ValueError, tc.show_message, "2")
+        r = tc.thread_messages(f"{CID}/1", limit=1)  # reads back far enough to include the asked message
+        self.assertTrue(r["asked_message_included"])
+        self.assertEqual([m["id"].rsplit("/", 1)[1] for m in r["messages"]], ["1", "2", "3"])
 
 
 class SignInCommands(unittest.TestCase):

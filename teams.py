@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """teams-web-mcp CLI: teams.py list [--topic X] | export <chat id or title> [--since ISO] [--files] [--out DIR]
 | people <name or email> | person <email, id, me or name> [--levels N] [--no-reports] | status
+| recent | search [query] | sent [query] | show <id> | thread <id or chat>
 | login | token | token-check | logout | keepalive | keepalive-log"""
 from __future__ import annotations
 
@@ -28,6 +29,21 @@ def main() -> int:
     o.add_argument("person", help='email, directory id, "me", or a name that matches one person')
     o.add_argument("--levels", type=int, default=1, help="manager levels to walk up (0 none, max 15)")
     o.add_argument("--no-reports", action="store_true")
+    r_ = sp.add_parser("recent", help="newest messages across your chats")
+    r_.add_argument("--days", type=int, default=3); r_.add_argument("--limit", type=int, default=30)
+    r_.add_argument("--chats", type=int, default=30, help="most recently active chats to read at most")
+    for name, text in (("search", "find messages by text and/or sender"), ("sent", "find messages you sent")):
+        q = sp.add_parser(name, help=text)
+        q.add_argument("query", nargs="?", default=""); q.add_argument("--since", default="", help="2026-12-01; overrides --days")
+        q.add_argument("--days", type=int, default=14); q.add_argument("--limit", type=int, default=20)
+        q.add_argument("--chats", type=int, default=30, help="most recently active chats to read at most")
+        if name == "search":
+            q.add_argument("--sender", default=""); q.add_argument("--chat", default="", help="read only this chat (id or title)")
+        else:
+            q.add_argument("--to", default="", help="only chats whose title or member names contain this")
+    h = sp.add_parser("show", help="one message with its full text"); h.add_argument("id", help="chat-id/message-id")
+    d = sp.add_parser("thread", help="the conversation of a message or chat, oldest first")
+    d.add_argument("id", help="message id (chat-id/message-id), chat id or unique title"); d.add_argument("--limit", type=int, default=50)
     sp.add_parser("status")
     sessioncli.add_parsers(sp, token_aud="graph", check_aud="graph")
     p = sp.add_parser("purge-exports", help="delete export folders under the default export root only; needs --yes")
@@ -41,6 +57,16 @@ def main() -> int:
             r = tc.list_chats(n.type, n.topic, n.limit)
         elif n.cmd == "export":
             r = tc.export_chat(n.chat, n.out, n.since, not n.no_images, n.files)
+        elif n.cmd == "recent":
+            r = tc.recent_messages(n.days, min(max(n.limit, 1), 200), min(max(n.chats, 1), 200))
+        elif n.cmd == "search":
+            r = tc.search_messages(n.query, n.sender, n.since, n.days, n.chat, min(max(n.chats, 1), 200), min(max(n.limit, 1), 200))
+        elif n.cmd == "sent":
+            r = tc.sent_messages(n.query, n.to, n.since, n.days, min(max(n.chats, 1), 200), min(max(n.limit, 1), 200))
+        elif n.cmd == "show":
+            r = tc.show_message(n.id)
+        elif n.cmd == "thread":
+            r = tc.thread_messages(n.id, min(max(n.limit, 1), 500))
         elif n.cmd == "people":
             r = tc.find_people(n.query, min(max(n.limit, 1), 50))
         elif n.cmd == "person":
