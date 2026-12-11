@@ -294,6 +294,68 @@ class MessageTests(unittest.TestCase):
         self.assertEqual([m["id"].rsplit("/", 1)[1] for m in r["messages"]], ["1", "2", "3"])
 
 
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        import teamsstore
+        self.store = teamsstore
+        home = Path(tempfile.mkdtemp()) / "data"
+        for p in (mock.patch.object(teamsstore, "HOME", home), mock.patch.object(teamsstore, "DB_PATH", home / "messages.db"),
+                  mock.patch.object(tc, "my_id", lambda: "me"), mock.patch.object(tc, "active_chats", self._chats),
+                  mock.patch.object(tc, "chat_messages", self._messages)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.at = lambda h: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - h * 3600))
+        self.msgs = [_msg("2", self.at(1), "me", "100% done"), _msg("1", self.at(30), "pat", "send the report")]
+        self.unfinished = False
+        self.asked = []
+
+    def _chats(self, since, max_chats):
+        return [{"id": CID, "topic": "Reports", "members": [{"userId": "pat", "displayName": "Pat Lee"}]}], False
+
+    def _messages(self, chat_id, since, pages=4):
+        self.asked.append(since)
+        return [m for m in self.msgs if m["createdDateTime"] >= since], self.unfinished
+
+    def test_poll_is_incremental_private_and_does_not_duplicate(self):
+        r = self.store.poll()
+        self.assertEqual((r["baseline"], r["new"], r["new_from_others"], r["complete"]), (True, 2, 1, True))
+        self.assertEqual(os.stat(self.store.DB_PATH).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(self.store.HOME).st_mode & 0o777, 0o700)
+        r = self.store.poll()
+        self.assertEqual((r["baseline"], r["new"]), (False, 0))
+        self.assertLess(self.asked[0], self.asked[1])  # the second poll reads only the recent window
+        self.msgs[0] = dict(self.msgs[0], createdDateTime=self.at(0), deletedDateTime=self.at(0))
+        self.assertEqual(self.store.poll()["removed"], 1)
+        self.assertEqual(self.store.status()["messages"], 1)
+
+    def test_an_incomplete_poll_reads_the_same_window_again(self):
+        self.unfinished = True
+        self.assertFalse(self.store.poll()["complete"])
+        self.assertTrue(self.store.poll()["baseline"])
+
+    def test_local_query_and_scope(self):
+        self.assertRaises(ValueError, self.store.query)  # nothing stored yet
+        self.store.backfill(days=7)
+        q = self.store.query
+        self.assertEqual([m["id"] for m in q("report", since=self.at(48))["messages"]], [f"{CID}/1"])
+        self.assertEqual(q("100%", since=self.at(48))["scope"]["matches"], 1)  # % is text, not a wildcard
+        self.assertEqual(q("10_%", since=self.at(48))["scope"]["matches"], 0)
+        self.assertEqual([m["from"] for m in q(since=self.at(48), mine=True, to="pat lee")["messages"]], ["Me"])
+        self.assertTrue(q(since=self.at(24 * 30))["scope"]["asked_further_back_than_stored"])
+
+    def test_purge_and_retention(self):
+        self.store.backfill(days=7)
+        self.assertEqual(self.store.purge(1, dry_run=True)["messages"], 1)
+        self.assertEqual(self.store.status()["messages"], 2)
+        self.store.purge(1)
+        self.assertEqual(self.store.status()["messages"], 1)
+        self.store.purge()
+        self.assertFalse(self.store.DB_PATH.exists())
+        with mock.patch.dict(os.environ, {"TEAMS_WEB_MCP_KEEP_DAYS": "0"}):
+            self.assertRaises(ValueError, self.store.poll)
+        self.assertFalse(self.store.DB_PATH.exists())
+
+
 class SignInCommands(unittest.TestCase):
     def _run(self, *argv):
         import contextlib

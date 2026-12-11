@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0 any
 
 ## Unreleased
 
+- Optional local copy: `poll`, `backfill`, `purge`, and `--local` for `recent`, `search` and `sent` (MCP:
+  `local=true`). `TEAMS_WEB_MCP_KEEP_DAYS` limits how long messages are kept.
 - `recent`, `search`, `sent`, `show` and `thread` (MCP: `teams_recent`, `teams_search`, `teams_sent`,
   `teams_get`, `teams_thread`). Graph's message search is not available with this token, so searching reads the
   most recently active chats and reports how far it looked.

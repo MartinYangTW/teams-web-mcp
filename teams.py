@@ -2,6 +2,7 @@
 """teams-web-mcp CLI: teams.py list [--topic X] | export <chat id or title> [--since ISO] [--files] [--out DIR]
 | people <name or email> | person <email, id, me or name> [--levels N] [--no-reports] | status
 | recent | search [query] | sent [query] | show <id> | thread <id or chat>
+| poll | backfill [--days N] | purge [--keep-days N] --yes
 | login | token | token-check | logout | keepalive | keepalive-log"""
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import authstore  # noqa: E402
 import sessioncli  # noqa: E402
 import teamscore as tc  # noqa: E402
+import teamsstore as store  # noqa: E402
 
 
 def main() -> int:
@@ -32,11 +34,13 @@ def main() -> int:
     r_ = sp.add_parser("recent", help="newest messages across your chats")
     r_.add_argument("--days", type=int, default=3); r_.add_argument("--limit", type=int, default=30)
     r_.add_argument("--chats", type=int, default=30, help="most recently active chats to read at most")
+    r_.add_argument("--local", action="store_true", help="read the stored messages (see poll) instead of Graph")
     for name, text in (("search", "find messages by text and/or sender"), ("sent", "find messages you sent")):
         q = sp.add_parser(name, help=text)
         q.add_argument("query", nargs="?", default=""); q.add_argument("--since", default="", help="2026-12-01; overrides --days")
         q.add_argument("--days", type=int, default=14); q.add_argument("--limit", type=int, default=20)
         q.add_argument("--chats", type=int, default=30, help="most recently active chats to read at most")
+        q.add_argument("--local", action="store_true", help="search the stored messages (see poll) instead of Graph")
         if name == "search":
             q.add_argument("--sender", default=""); q.add_argument("--chat", default="", help="read only this chat (id or title)")
         else:
@@ -44,6 +48,12 @@ def main() -> int:
     h = sp.add_parser("show", help="one message with its full text"); h.add_argument("id", help="chat-id/message-id")
     d = sp.add_parser("thread", help="the conversation of a message or chat, oldest first")
     d.add_argument("id", help="message id (chat-id/message-id), chat id or unique title"); d.add_argument("--limit", type=int, default=50)
+    pl = sp.add_parser("poll", help="store messages that arrived since the last poll")
+    pl.add_argument("--days", type=int, default=3, help="how far the first poll goes back")
+    bf = sp.add_parser("backfill", help="store the last N days of messages")
+    bf.add_argument("--days", type=int, default=90); bf.add_argument("--chats", type=int, default=500)
+    pg = sp.add_parser("purge", help="delete stored messages (not exports); needs --yes")
+    pg.add_argument("--keep-days", type=int, default=None); pg.add_argument("--yes", action="store_true")
     sp.add_parser("status")
     sessioncli.add_parsers(sp, token_aud="graph", check_aud="graph")
     p = sp.add_parser("purge-exports", help="delete export folders under the default export root only; needs --yes")
@@ -57,6 +67,26 @@ def main() -> int:
             r = tc.list_chats(n.type, n.topic, n.limit)
         elif n.cmd == "export":
             r = tc.export_chat(n.chat, n.out, n.since, not n.no_images, n.files)
+        elif n.cmd == "poll":
+            r = store.poll(max(n.days, 0))
+        elif n.cmd == "backfill":
+            r = store.backfill(max(n.days, 1), min(max(n.chats, 1), 500))
+        elif n.cmd == "purge":
+            if n.keep_days is not None and n.keep_days < 0:
+                print("error: --keep-days must be 0 or more", file=sys.stderr)
+                return 2
+            r = store.purge(n.keep_days, dry_run=not n.yes)
+            if not n.yes:
+                print(json.dumps({"ok": False, "would_delete": r, "error": "nothing deleted; add --yes"}, indent=1))
+                return 2
+        elif n.cmd == "recent" and n.local:
+            r = store.query(since=tc._since("", n.days), limit=min(max(n.limit, 1), 200))
+        elif n.cmd == "search" and n.local:
+            if not n.query and not n.sender:
+                raise ValueError("give a query or --sender")
+            r = store.query(n.query, n.sender, tc._since(n.since, n.days), n.chat, limit=min(max(n.limit, 1), 200))
+        elif n.cmd == "sent" and n.local:
+            r = store.query(n.query, since=tc._since(n.since, n.days), to=n.to, mine=True, limit=min(max(n.limit, 1), 200))
         elif n.cmd == "recent":
             r = tc.recent_messages(n.days, min(max(n.limit, 1), 200), min(max(n.chats, 1), 200))
         elif n.cmd == "search":
@@ -82,7 +112,7 @@ def main() -> int:
                 return 2
         else:
             r = {"tokens": [t for t in tc.token_status() if "graph" in t["aud"]],
-                 "keepalive": authstore.keepalive_line()}
+                 "keepalive": authstore.keepalive_line(), "store": store.status()}
     except tc.AuthError as ex:
         print(f"auth: {ex}", file=sys.stderr)
         return 2

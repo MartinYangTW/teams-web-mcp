@@ -63,7 +63,7 @@ says it is already running. **`logout` removes the shared sign-in, so it signs o
 |---|---|
 | `login`, `token`, `token-check`, `logout`, `keepalive`, `keepalive-log`, `status` | available |
 | `recent`, `search`, `sent`, `show`, `thread` | available, with the differences in [Reading messages](#reading-messages) |
-| `poll`, `backfill`, `purge` | not yet (nothing is stored locally; `purge-exports` removes exports) |
+| `poll`, `backfill`, `purge` | available, see [Keeping a local copy](#keeping-a-local-copy). `recent`, `search` and `sent` read Graph unless you add `--local` (`owm.py` always reads its local copy) |
 | `reply`, `compose` | not yet; when added they will only write a local text file, because Teams has no drafts folder |
 | `send-draft`, `calendar` | not provided: this tool never posts to Teams |
 
@@ -89,6 +89,8 @@ repositories together (a test compares them when they are checked out side by si
 |---|---|---|
 | `OUTLOOK_WEB_MCP_HOME` | `~/.local/share/outlook-web-mcp` | Directory that holds the sign-in: `token.json`, cookies, browser profile |
 | `OUTLOOK_WEB_MCP_NO_SANDBOX` | unset | Set to `1` only where Chromium's sandbox cannot start; it lowers isolation on the sign-in pages |
+| `TEAMS_WEB_MCP_HOME` | `~/.local/share/teams-web-mcp` | Directory of the local message database |
+| `TEAMS_WEB_MCP_KEEP_DAYS` | unset | Days of stored messages that `poll` keeps |
 | `TEAMS_WEB_MCP_EXPORTS` | `~/.local/share/teams-web-mcp/exports` | Default root for exports when `--out` is not given |
 
 ## Install and use
@@ -127,7 +129,7 @@ owner-only (`0700` and `0600`).
 
 How this differs from `owm.py`:
 
-- Nothing is stored: every call reads Microsoft Graph, so it needs a valid token and takes longer
+- Without `--local` every call reads Microsoft Graph, so it needs a valid token and takes longer
   (`search` and `sent` over 30 chats took 20 to 30 seconds for the author).
 - Graph's message search needs `ChannelMessage.Read.All`, which the browser token does not have. `search` and
   `sent` therefore read the chats with the newest activity (`--chats`, default 30; `--days`, default 14) and
@@ -136,6 +138,25 @@ How this differs from `owm.py`:
   `--days`, or give `--chat`.
 - An id is `<chat id>/<message id>`. Teams chats have no sub-threads, so `thread` is the chat itself.
 - Channel (team) messages are not covered; only chats.
+
+### Keeping a local copy
+
+```bash
+.venv/bin/python teams.py backfill --days 90        # once: the last 90 days
+.venv/bin/python teams.py poll                      # then now and then, e.g. from cron: only what is new
+.venv/bin/python teams.py search "release" --local  # also recent --local, sent --local; no network needed
+.venv/bin/python teams.py purge --keep-days 30 --yes   # without --keep-days: delete the whole database
+```
+
+- **The database holds your private conversations in plain text**: `messages.db` in `TEAMS_WEB_MCP_HOME`
+  (default `~/.local/share/teams-web-mcp`), file `0600`, directory `0700`, with a `CACHEDIR.TAG`. Nothing is
+  stored unless you run `poll` or `backfill`. `logout` does not delete it; use `purge`.
+- `TEAMS_WEB_MCP_KEEP_DAYS=30` makes `poll` delete older messages (about once a day). Unset keeps everything.
+- `--local` answers are only as new as `scope.last_poll`, and go back to `scope.stored_since`.
+- An edit or deletion is noticed only if it happens to a message sent shortly before a poll; the local copy can
+  keep text that was later changed or removed in Teams.
+- `poll` only stores and counts (`new`, `new_from_others`). It sends no notification; a script of your own can.
+- `complete: false` means some chat could not be read back far enough; the next `poll` reads that window again.
 
 ### People lookup
 
@@ -178,7 +199,7 @@ running as your account (including an AI agent with a shell), can read exports a
 machine is on, and file permissions stop neither; then backups and copies; then a lost or stolen disk,
 which is the only one full-disk encryption covers. So choose the machine first: run the tool only where
 you trust everyone who has root with your chats, keep exports out of git, shared folders and backups, and
-delete what you no longer need with `purge-exports` or by removing the folder. The default export root
+delete what you no longer need with `purge-exports` (exports) and `purge` (the local message database). The default export root
 contains a `CACHEDIR.TAG`, which backup tools run with their cache-exclusion option (`tar`, `restic`, `borg`
 `--exclude-caches`) honour; it is a hint for tools that opt in, not a guarantee.
 
