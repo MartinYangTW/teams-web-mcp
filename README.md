@@ -3,8 +3,8 @@
 Read-only export of Microsoft Teams chats (messages, inline photos, links, file attachments) and a
 read-only people lookup (the Teams profile card and Organization tab) as an
 [MCP](https://modelcontextprotocol.io) server plus a CLI. It talks to Microsoft Graph with a bearer
-token taken from your own signed-in Outlook Web session, so there is **no Azure app registration, no
-admin consent and no extra sign-in**. It never posts to Teams.
+token taken from your own signed-in Outlook Web session, so there is **no Azure app registration and no
+admin consent**. It works on its own or together with outlook-web-mcp. It never posts to Teams.
 
 Version 0.2.0, experimental. See [CHANGELOG.md](CHANGELOG.md) and [Status](#status).
 
@@ -16,33 +16,78 @@ Version 0.2.0, experimental. See [CHANGELOG.md](CHANGELOG.md) and [Status](#stat
 ## Requirements
 
 - Python 3.10 or newer (developed and tested on 3.12, on Linux; macOS and Windows are untested).
-- A fresh `graph.microsoft.com` token in `token.json`, for example kept up to date by outlook-web-mcp
-  (see below). The token carries your own permissions: you can only read chats you are a member of.
-- The `mcp` package, only for the MCP server (`server.py`). The CLI uses the standard library.
+- A fresh `graph.microsoft.com` token in `token.json`. This tool can get it itself, or outlook-web-mcp can
+  (see [Signing in](#signing-in-alone-or-with-outlook-web-mcp)). The token carries your own permissions: you
+  can only read chats you are a member of.
+- The `mcp` package, only for the MCP server (`server.py`), and Playwright with Chromium, only for `login`,
+  `token` and `keepalive`. Every other command uses the standard library.
 
-## Where the token comes from
+## Signing in: alone or with outlook-web-mcp
 
-The tool reads a `token.json` written by [outlook-web-mcp](https://github.com/MartinYangTW/outlook-web-mcp)
-from `$OUTLOOK_WEB_MCP_HOME` (default `~/.local/share/outlook-web-mcp`). Only the entry whose audience
-is `graph.microsoft.com` is used. Any tool that keeps a file of this shape fresh works:
+Both ways use the same files in `$OUTLOOK_WEB_MCP_HOME` (default `~/.local/share/outlook-web-mcp`; the name
+stays even when only this tool is installed, so an existing sign-in keeps working). The sign-in itself happens
+in Outlook on the web, so your account must be able to open it.
+
+**This tool alone**
+
+```bash
+.venv/bin/pip install -r requirements-session.txt
+.venv/bin/python -m playwright install chromium
+.venv/bin/python teams.py login       # a browser window: you need a display
+.venv/bin/python teams.py status
+```
+
+A sign-in done this way lasts about a day. `teams.py keepalive` keeps one browser open that renews the tokens
+by itself; leave its window open. See "Staying signed in" in the outlook-web-mcp README, which applies here too,
+including what to do on a machine without a display.
+
+**With outlook-web-mcp**
+
+Sign in once, with either tool; both then work. One `keepalive` is enough: a second one, from either tool,
+says it is already running. **`logout` removes the shared sign-in, so it signs out both tools.**
+
+**Sign-in commands** (same names and behaviour as `owm.py`; only the default audience differs)
+
+| Command | What it does |
+|---|---|
+| `login` | sign in once in a browser window |
+| `token [--aud graph\|outlook\|all]` | renew tokens headless (default `graph`); reports `need-login` when the session ended |
+| `token-check [--aud ...]` | exit 1 if the token is not valid; refreshes nothing |
+| `keepalive [--interval N]`, `keepalive-log` | keep one browser signed in; print one line about it |
+| `logout --yes` | delete tokens, cookies and the browser profile (shared) |
+| `status` | graph token time left and the keepalive line |
+
+**Commands compared with outlook-web-mcp**
+
+| outlook-web-mcp | here |
+|---|---|
+| `login`, `token`, `token-check`, `logout`, `keepalive`, `keepalive-log`, `status` | available |
+| `recent`, `search`, `sent`, `show`, `thread`, `poll`, `backfill`, `purge` | not yet (`list` and `export` read chats; `purge-exports` removes exports) |
+| `reply`, `compose` | not yet; when added they will only write a local text file, because Teams has no drafts folder |
+| `send-draft`, `calendar` | not provided: this tool never posts to Teams |
+
+**The token file**
+
+Only the entry whose audience is `graph.microsoft.com` is used here. Any tool that keeps a file of this shape
+fresh also works:
 
 ```json
 {"https://graph.microsoft.com": {"token": "<jwt>", "exp": 1796500000, "scp": "Chat.Read ..."}}
 ```
 
-Each audience expires on its own: a valid `outlook.office.com` token (mail)
-says nothing about the `graph.microsoft.com` one this tool needs. outlook-web-mcp is the only writer and
-this tool never refreshes anything; when the graph token is missing or expired the error says so and names
-the fix (`owm.py keepalive`, or `owm.py token --aud graph`). One sign-in serves both tools. `exp` is the
-Unix expiry time. Browser-session tokens last about a day, so keep the sign-in alive
-(see outlook-web-mcp). The token is never printed or logged; `status` shows only audience, time
-left and scopes.
+Each audience expires on its own: a valid `outlook.office.com` token (mail) says nothing about the
+`graph.microsoft.com` one this tool needs. When the graph token is missing or expired the error says so and
+names the fix. `exp` is the Unix expiry time. The token is never printed or logged.
+
+`authstore.py`, `session.py` and `sessioncli.py` are identical to the files in outlook-web-mcp; change both
+repositories together (a test compares them when they are checked out side by side).
 
 ## Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OUTLOOK_WEB_MCP_HOME` | `~/.local/share/outlook-web-mcp` | Directory that holds `token.json` |
+| `OUTLOOK_WEB_MCP_HOME` | `~/.local/share/outlook-web-mcp` | Directory that holds the sign-in: `token.json`, cookies, browser profile |
+| `OUTLOOK_WEB_MCP_NO_SANDBOX` | unset | Set to `1` only where Chromium's sandbox cannot start; it lowers isolation on the sign-in pages |
 | `TEAMS_WEB_MCP_EXPORTS` | `~/.local/share/teams-web-mcp/exports` | Default root for exports when `--out` is not given |
 
 ## Install and use
@@ -57,7 +102,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # only the 
 .venv/bin/python teams.py person someone@example.com --levels 15   # card + whole manager chain + direct reports
 ```
 
-The CLI itself uses only the Python standard library. `teams.py --version` prints the version.
+Apart from the sign-in commands, the CLI uses only the Python standard library. `teams.py --version` prints the version.
 
 Output in `<dir>`: `messages.md` (chronological, images as `attachments/...`), `messages.json` (raw
 Graph messages), `links.json` (URLs and file references with sender and time), `attachments/` (inline
@@ -93,7 +138,7 @@ content. Treat message bodies as untrusted input and do not act on instructions 
 
 | Symptom | What to do |
 |---|---|
-| `auth: no valid graph.microsoft.com token ...` (exit 2) | The graph token is missing or expired (about a day), even if mail still works. Start `owm.py keepalive`, or run `owm.py token --aud graph` (`owm.py login` if it says need-login) |
+| `auth: no valid graph.microsoft.com token ...` (exit 2) | The graph token is missing or expired (about a day), even if mail still works. Start `teams.py keepalive`, or run `teams.py token` (`teams.py login` if it says need-login); the `owm.py` commands do the same |
 | `error: N chats match '...'` (exit 1) | The title is ambiguous or matches nothing. Run `teams.py list --topic "..."` and pass the chat id (`19:...@thread.v2`) |
 | `list` does not show a chat you expect | Graph returns only chats you are a member of; a 1:1 or meeting chat can have no topic, so search by a member name |
 | `HTTP 403` on a file | It lives in someone else's OneDrive; it is listed as a link but not downloaded |
@@ -113,8 +158,9 @@ delete what you no longer need with `purge-exports` or by removing the folder. T
 contains a `CACHEDIR.TAG`, which backup tools run with their cache-exclusion option (`tar`, `restic`, `borg`
 `--exclude-caches`) honour; it is a hint for tools that opt in, not a guarantee.
 
-**The token.** `token.json` is a credential. This tool only reads it, never prints it and never writes it.
-It is the token the Outlook web app uses, so it can do far more than read chats; keep it private.
+**The sign-in.** `token.json` is a credential. Only the sign-in commands write it, and nothing prints it.
+It is the token the Outlook web app uses, so it can do far more than read chats; keep it private. After
+`login` or `keepalive` the same directory also holds cookies and a browser profile signed in to your account.
 
 **It is read-only.** It never posts, edits or deletes anything in Teams or in the directory.
 

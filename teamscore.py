@@ -75,8 +75,9 @@ def _why_no_token(now: float) -> str:
     else:
         ago = int(now - max(exps))
         what = f"the graph.microsoft.com token in {TOKEN_PATH} " + (f"expired {ago // 60} min ago" if ago > 0 else "expires within a minute")
-    return (what + ". Only outlook-web-mcp writes this file, and the mail token being valid does not mean this one is: "
-            "start `owm.py keepalive`, or run `owm.py token --aud graph` (`owm.py login` if it says need-login)")
+    return (what + ". A valid mail token does not mean this one is valid: "
+            "start `teams.py keepalive`, or run `teams.py token` (`teams.py login` if it says need-login). "
+            "The owm.py commands of the same names do the same")
 
 
 def clean_untrusted(text: str) -> str:

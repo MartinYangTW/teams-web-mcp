@@ -18,7 +18,8 @@ attach `token.json` or an export.
 
 ## What is sensitive
 
-- `token.json` (written by outlook-web-mcp) can be used to act as you. This tool only reads it.
+- `token.json`, the cookies and the browser profile in the shared data directory can be used to act as you.
+  Only the sign-in commands (`login`, `token`, `keepalive`, `logout`) change them.
 - An export contains private conversations and downloaded files in plain text.
 
 ## Known limits

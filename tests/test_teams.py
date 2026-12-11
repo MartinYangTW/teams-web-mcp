@@ -216,7 +216,7 @@ class TokenContractTests(unittest.TestCase):
             tc._bearer()
         msg = str(cm.exception)
         self.assertIn("expired 10 min ago", msg)
-        self.assertIn("owm.py token --aud graph", msg)
+        self.assertIn("teams.py token", msg)
         self.assertNotIn("\"g\"", msg)
 
     def test_missing_graph_token_is_explained(self):
@@ -228,6 +228,47 @@ class TokenContractTests(unittest.TestCase):
     def test_valid_graph_token_is_used(self):
         with self._with_tokens({"https://graph.microsoft.com": {"token": "g", "exp": 9e9, "scp": ""}}):
             self.assertEqual(tc._bearer(), "g")
+
+
+class SharedFiles(unittest.TestCase):
+    def test_shared_sign_in_files_match_the_other_repository(self):
+        here = Path(__file__).resolve().parents[1]
+        other = here.parent / "outlook-web-mcp"
+        if not (other / "authstore.py").is_file():
+            self.skipTest("outlook-web-mcp is not checked out next to this repository")
+        for name in ("authstore.py", "session.py", "sessioncli.py"):
+            self.assertEqual((here / name).read_text(), (other / name).read_text(), name)
+
+
+class SignInCommands(unittest.TestCase):
+    def _run(self, *argv):
+        import contextlib
+        import io
+        import sys
+        import teams
+        buf = io.StringIO()
+        with mock.patch.object(sys, "argv", ["teams.py", *argv]), contextlib.redirect_stdout(buf):
+            return teams.main(), buf.getvalue()
+
+    def test_token_check_asks_for_graph_by_default(self):
+        import authstore
+        with mock.patch.object(authstore, "TOKEN_PATH", Path(tempfile.mkdtemp()) / "none.json"):
+            code, out = self._run("token-check")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["invalid"], ["graph"])
+
+    def test_logout_needs_yes_and_says_it_is_shared(self):
+        import authstore
+        import session
+        home = Path(tempfile.mkdtemp())
+        (home / "token.json").write_text("{}")
+        with mock.patch.object(authstore, "HOME", home), mock.patch.object(authstore, "TOKEN_PATH", home / "token.json"), \
+                mock.patch.object(authstore, "COOKIES", home / "c"), mock.patch.object(authstore, "PROFILE", home / "p"), \
+                mock.patch.object(session, "keepalive_running", lambda: False):
+            code, out = self._run("logout")
+        self.assertEqual(code, 2)
+        self.assertIn("signs out both", out)
+        self.assertTrue((home / "token.json").exists())
 
 
 if __name__ == "__main__":

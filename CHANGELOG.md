@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0 any
 
 ## Unreleased
 
+- Works without outlook-web-mcp: `login`, `token`, `token-check`, `logout`, `keepalive` and `keepalive-log`,
+  from files shared with that project (`authstore.py`, `session.py`, `sessioncli.py`). Playwright is needed only
+  for these (`requirements-session.txt`). `logout` signs out both tools.
+- `status` now prints an object with `tokens` and `keepalive` instead of a bare list.
 - The `auth:` error now says whether the `graph.microsoft.com` token is missing or how long ago it expired,
   and that a valid mail token does not help, with the commands that refresh it (`owm.py keepalive`,
   `owm.py token --aud graph`). Tests cover the message.

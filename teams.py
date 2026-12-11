@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """teams-web-mcp CLI: teams.py list [--topic X] | export <chat id or title> [--since ISO] [--files] [--out DIR]
-| people <name or email> | person <email, id, me or name> [--levels N] [--no-reports] | status"""
+| people <name or email> | person <email, id, me or name> [--levels N] [--no-reports] | status
+| login | token | token-check | logout | keepalive | keepalive-log"""
 from __future__ import annotations
 
 import argparse
@@ -10,6 +11,8 @@ import sys
 import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import authstore  # noqa: E402
+import sessioncli  # noqa: E402
 import teamscore as tc  # noqa: E402
 
 
@@ -26,10 +29,13 @@ def main() -> int:
     o.add_argument("--levels", type=int, default=1, help="manager levels to walk up (0 none, max 15)")
     o.add_argument("--no-reports", action="store_true")
     sp.add_parser("status")
+    sessioncli.add_parsers(sp, token_aud="graph", check_aud="graph")
     p = sp.add_parser("purge-exports", help="delete export folders under the default export root only; needs --yes")
     p.add_argument("--keep-days", type=int, default=None)
     p.add_argument("--yes", action="store_true")
     n = ap.parse_args()
+    if n.cmd in sessioncli.COMMANDS:
+        return sessioncli.run(n)
     try:
         if n.cmd == "list":
             r = tc.list_chats(n.type, n.topic, n.limit)
@@ -49,7 +55,8 @@ def main() -> int:
                 print(json.dumps(r, ensure_ascii=False, indent=1))
                 return 2
         else:
-            r = [t for t in tc.token_status() if "graph" in t["aud"]]
+            r = {"tokens": [t for t in tc.token_status() if "graph" in t["aud"]],
+                 "keepalive": authstore.keepalive_line()}
     except tc.AuthError as ex:
         print(f"auth: {ex}", file=sys.stderr)
         return 2
